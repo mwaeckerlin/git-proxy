@@ -88,12 +88,35 @@ if [[ "${PROFILE}" == gitlab ]]; then
         exit 1
     fi
     # GitLab reports healthy while its reconfigure still runs and restarts
-    # its services; the end of the reconfigure is a line of its log
-    for _ in $(seq 1 300); do
-        "${COMPOSE[@]}" logs --no-log-prefix gitlab 2>&1 | grep -q -E "gitlab Reconfigured!|Running handlers complete" && break
+    # its services; the end of the reconfigure is a line of its log. The log is
+    # read into a variable first: `grep -q` in a pipe ends at the first match,
+    # the writer then dies of SIGPIPE, and `pipefail` makes the whole pipe fail
+    # although the line is there. Where the line never comes, as in the first
+    # pipeline run on arm64, which waited 25 minutes while GitLab was serving,
+    # the sign-in page answering 200 after 10 minutes ends the wait; the setup
+    # below tries up to five times and the web server is awaited again.
+    gitlab_reconfigured() {
+        local log
+        log=$("${COMPOSE[@]}" logs --no-log-prefix gitlab 2>&1)
+        grep -q -E "gitlab Reconfigured!|Running handlers complete" <<< "${log}"
+    }
+    gitlab_web() {
+        "${COMPOSE[@]}" exec -T gitlab curl -s -o /dev/null -m 10 -w '%{http_code}' http://gitlab/users/sign_in 2>&1
+    }
+    RECONFIGURED=""
+    for attempt in $(seq 1 300); do
+        if gitlab_reconfigured; then
+            RECONFIGURED=1
+            break
+        fi
+        if [[ ${attempt} -ge 120 && "$(gitlab_web)" == "200" ]]; then
+            echo "==> The log of GitLab shows no end of the reconfigure after 10 minutes; GitLab answers the sign-in page with 200, the setup goes on"
+            RECONFIGURED=1
+            break
+        fi
         sleep 5
     done
-    if ! "${COMPOSE[@]}" logs --no-log-prefix gitlab 2>&1 | grep -q -E "gitlab Reconfigured!|Running handlers complete"; then
+    if [[ -z "${RECONFIGURED}" ]]; then
         echo "FAIL: the reconfigure of GitLab did not end"
         "${COMPOSE[@]}" logs --tail 80 gitlab
         exit 1

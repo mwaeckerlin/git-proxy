@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.1**
+    - The end-to-end tests of the headers and the query match what the git server sees, and the wait for the GitLab start in the end-to-end stack no longer stops on a closed pipe and continues when GitLab answers its sign-in page without the expected log line
+
 - 2026-11-30 **1.0.0**
     - git clone, fetch and push over HTTPS from a sandbox without a token: the proxy adds the token of each configured GitHub, GitLab or Gitea server, read from a Docker secret, and forwards only the requests of git to it
     - every host that is not configured, every address that is no git request and the API of every server answer 404; a git request with another method than the one git uses answers 403

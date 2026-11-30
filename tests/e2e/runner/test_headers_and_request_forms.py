@@ -7,6 +7,7 @@ import pytest
 from conftest import PROXY, raw_request, received_by_server, request
 
 HEADERS = "/github.com/owner/headers.git/info/refs?service=git-upload-pack"
+SERVER_HEADERS = "/owner/headers.git/info/refs?service=git-upload-pack"
 # what git sends and the proxy passes, and what nginx adds itself
 PASSED = {"authorization", "content-type", "content-length", "content-encoding", "accept",
           "accept-encoding", "user-agent", "git-protocol", "host", "connection"}
@@ -31,7 +32,8 @@ def test_the_headers_git_sends_reach_the_server_with_the_token_of_the_proxy():
                                                      "Git-Protocol": "version=2",
                                                      "Authorization": "Basic Z3Vlc3NlZDpndWVzc2Vk"})
     report = received_by_server(answer)
-    assert report["request"] == "GET " + HEADERS
+    # the server sees the path below its own host: the proxy removed «/github.com»
+    assert report["request"] == "GET " + SERVER_HEADERS
     assert report["authorization"] == "present"
     assert report["user-agent"] == "git/2.47.0"
     assert report["accept"] == "*/*"
@@ -66,7 +68,7 @@ def test_query_reaches_the_server_and_marks_the_log_check():
     of this request and not its query."""
     path = "/github.com/owner/headers.git/info/refs"
     report = received_by_server(request(PROXY, "GET", path + "?service=git-upload-pack&marker=Q123"))
-    assert report["request"] == "GET " + path + "?service=git-upload-pack&marker=Q123"
+    assert report["request"] == "GET /owner/headers.git/info/refs?service=git-upload-pack&marker=Q123"
 
 
 def test_every_forbidden_header_at_once_reaches_nothing():
