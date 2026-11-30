@@ -1,0 +1,21 @@
+# The proxy alone, as `npm start` runs it: without GIT_PROXY_HOSTS every
+# request answers 404. Whoever reaches port 8080 uses the tokens, so no port
+# is published; the clients reach it on the internal network sandbox, the
+# proxy reaches the git servers on the network internet.
+services:
+  git-proxy:
+    image: mwaeckerlin/git-proxy
+    build: .
+    user: somebody
+    environment:
+      GIT_PROXY_HOSTS: ${GIT_PROXY_HOSTS:-}
+    networks:
+      - sandbox
+      - internet
+
+networks:
+  # the clients and the proxy, no route out
+  sandbox:
+    internal: true
+  # the proxy and the git servers
+  internet:

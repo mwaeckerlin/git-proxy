@@ -1,0 +1,281 @@
+# E2E stack: the image under test in front of a real Gitea over https with a
+# certificate authority of the stack, a GitHub simulator over https with the
+# answers recorded from github.com, and a real GitLab CE (profile gitlab).
+#
+# The networks are the ones of an agent stack: the runner plays the sandbox
+# and sits on the internal network sandbox alone, so it reaches the proxies
+# and nothing else; the proxies reach the git servers on the network
+# upstream. Only setup and the operator hold a token.
+#
+#   base            builds mwaeckerlin/git-proxy from this project
+#   certs           makes a certificate authority and the certificates of
+#                   gitea, github.com and git.example.org in the volume certs
+#   gitea           real Gitea, https on port 3000 with the certificate of certs
+#   github          GitHub simulator, https on port 443 under the name github.com
+#   prefix          a reverse proxy under the name git.example.org that serves
+#                   gitea below /gitea and removes the prefix
+#   gitlab          real GitLab CE, http on port 80 (profile gitlab)
+#   proxy           Gitea, Gitea below git.example.org/gitea and GitHub with
+#                   the right tokens and the CA
+#   proxy-wrong     the same hosts with wrong tokens: the servers refuse
+#   proxy-noca      Gitea without the CA: the certificate is refused
+#   proxy-off       GIT_PROXY_HOSTS empty: every request answers 404
+#   proxy-limits    GitHub and a host no resolver knows, with a timeout of 2
+#                   seconds and a body size limit of 1k
+#   proxy-rotating  Gitea with the token from the volume tokens, which the
+#                   operator replaces while the proxy runs
+#   proxy-gitlab    GitLab with its token (profile gitlab)
+#   setup           creates the repositories with the token, writes the
+#                   first token of proxy-rotating
+#   runner          the sandbox: git and HTTP requests through the proxies
+#   operator        replaces the token of proxy-rotating
+# the compose project is named by tests/run-e2e.sh after the checkout
+
+x-certs: &certs
+  certs:
+    condition: service_completed_successfully
+
+# every proxy runs the image that base builds, with the CA of the stack at the
+# path GIT_PROXY_CA_FILE names
+x-proxy: &proxy
+  image: mwaeckerlin/git-proxy
+  pull_policy: never
+  user: somebody
+  depends_on: *certs
+  volumes:
+    - certs:/etc/git-proxy-test:ro
+  networks:
+    - sandbox
+    - upstream
+
+x-runner: &runner
+  image: git-proxy-e2e-runner
+  build: runner
+  user: tester
+
+services:
+
+  base:
+    image: mwaeckerlin/git-proxy
+    build: ../..
+
+  certs:
+    image: git-proxy-e2e-certs
+    build: certs
+    user: certs
+    volumes:
+      - certs:/certs
+    network_mode: none
+
+  gitea:
+    image: gitea/gitea:latest-rootless
+    user: "1000:1000"
+    depends_on: *certs
+    environment:
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__PROTOCOL: https
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__DOMAIN: gitea
+      GITEA__server__ROOT_URL: https://gitea:3000/
+      GITEA__server__CERT_FILE: /etc/gitea-tls/gitea.pem
+      GITEA__server__KEY_FILE: /etc/gitea-tls/gitea.key
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__server__START_SSH_SERVER: "false"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__repository__DEFAULT_BRANCH: master
+    volumes:
+      - certs:/etc/gitea-tls:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsk", "https://localhost:3000/api/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    networks:
+      - upstream
+
+  github:
+    image: git-proxy-e2e-github
+    build: github
+    user: nginx
+    depends_on: *certs
+    secrets:
+      - github_token
+    volumes:
+      - certs:/etc/github-sim:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsk", "https://localhost/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      upstream:
+        aliases:
+          - github.com
+
+  prefix:
+    image: git-proxy-e2e-prefix
+    build: prefix
+    user: nginx
+    depends_on: *certs
+    volumes:
+      - certs:/etc/prefix-tls:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsk", "https://localhost/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      upstream:
+        aliases:
+          - git.example.org
+
+  gitlab:
+    profiles: [gitlab]
+    image: gitlab/gitlab-ce
+    shm_size: 256m
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://gitlab'
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 5
+        prometheus_monitoring['enable'] = false
+        gitlab_rails['usage_ping_enabled'] = false
+        gitlab_kas['enable'] = false
+        registry['enable'] = false
+    networks:
+      - upstream
+
+  proxy:
+    <<: *proxy
+    environment:
+      GIT_PROXY_HOSTS: https://gitea:3000 https://x-access-token@github.com https://git.example.org/gitea
+      GIT_PROXY_CA_FILE: /etc/git-proxy-test/ca.pem
+    secrets:
+      - source: gitea_token
+        target: gitea:3000
+      - source: github_token
+        target: github.com
+      - source: gitea_token
+        target: git.example.org
+
+  proxy-wrong:
+    <<: *proxy
+    environment:
+      GIT_PROXY_HOSTS: https://gitea:3000,https://x-access-token@github.com
+      GIT_PROXY_CA_FILE: /etc/git-proxy-test/ca.pem
+    secrets:
+      - source: wrong_token
+        target: gitea:3000
+      - source: wrong_token
+        target: github.com
+
+  proxy-noca:
+    <<: *proxy
+    environment:
+      GIT_PROXY_HOSTS: https://gitea:3000
+    secrets:
+      - source: gitea_token
+        target: gitea:3000
+
+  proxy-off:
+    <<: *proxy
+    environment:
+      GIT_PROXY_HOSTS: ""
+
+  proxy-limits:
+    <<: *proxy
+    environment:
+      # .invalid is a name no resolver knows (RFC 2606)
+      GIT_PROXY_HOSTS: https://x-access-token@github.com https://missing.invalid
+      GIT_PROXY_CA_FILE: /etc/git-proxy-test/ca.pem
+      GIT_PROXY_TIMEOUT: "2"
+      GIT_PROXY_MAX_BODY_SIZE: 1k
+    secrets:
+      - source: github_token
+        target: github.com
+      - source: wrong_token
+        target: missing.invalid
+
+  proxy-rotating:
+    <<: *proxy
+    environment:
+      GIT_PROXY_HOSTS: gitea:3000
+      GIT_PROXY_TOKEN_DIR: /tokens
+      GIT_PROXY_CA_FILE: /etc/git-proxy-test/ca.pem
+    volumes:
+      - certs:/etc/git-proxy-test:ro
+      - tokens:/tokens
+
+  proxy-gitlab:
+    <<: *proxy
+    profiles: [gitlab]
+    environment:
+      GIT_PROXY_HOSTS: http://oauth2@gitlab
+    secrets:
+      - source: gitlab_token
+        target: gitlab
+
+  setup:
+    <<: *runner
+    command: ["python", "setup.py"]
+    depends_on: *certs
+    secrets:
+      - gitea_token
+      - wrong_token
+    volumes:
+      - certs:/etc/git-proxy-test:ro
+      - tokens:/tokens
+    networks:
+      - upstream
+
+  runner:
+    <<: *runner
+    environment:
+      # the git configuration of a sandbox: every https address of a
+      # configured host goes to its proxy, no credential anywhere
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_CONFIG_COUNT: "4"
+      GIT_CONFIG_KEY_0: url.http://proxy:8080/gitea:3000/.insteadOf
+      GIT_CONFIG_VALUE_0: https://gitea:3000/
+      GIT_CONFIG_KEY_1: url.http://proxy:8080/github.com/.insteadOf
+      GIT_CONFIG_VALUE_1: https://github.com/
+      GIT_CONFIG_KEY_2: url.http://proxy-gitlab:8080/gitlab/.insteadOf
+      GIT_CONFIG_VALUE_2: http://gitlab/
+      GIT_CONFIG_KEY_3: url.http://proxy:8080/git.example.org/gitea/.insteadOf
+      GIT_CONFIG_VALUE_3: https://git.example.org/gitea/
+    # tests/run-e2e.sh names the test files of each run
+    command: ["pytest", "--version"]
+    networks:
+      - sandbox
+
+  operator:
+    <<: *runner
+    environment:
+      GIT_TERMINAL_PROMPT: "0"
+    command: ["pytest", "--version"]
+    secrets:
+      - gitea_token
+    volumes:
+      - tokens:/tokens
+    networks:
+      - sandbox
+
+secrets:
+  gitea_token:
+    environment: GIT_PROXY_E2E_GITEA_TOKEN
+  github_token:
+    environment: GIT_PROXY_E2E_GITHUB_TOKEN
+  gitlab_token:
+    environment: GIT_PROXY_E2E_GITLAB_TOKEN
+  wrong_token:
+    environment: GIT_PROXY_E2E_WRONG_TOKEN
+
+volumes:
+  certs:
+  tokens:
+
+networks:
+  sandbox:
+    internal: true
+  upstream:

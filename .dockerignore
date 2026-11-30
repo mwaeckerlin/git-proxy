@@ -1,0 +1,15 @@
+.gitignore
+.git
+.github
+.env
+.env.*
+README.md
+ARCHITECTURE.md
+CHANGELOG.md
+FEATURES.md
+TESTS.md
+TODO.md
+LICENSE
+*.svg
+tests
+*~

@@ -1,0 +1,18 @@
+# Image for tests/config-contract.sh. `base` builds mwaeckerlin/git-proxy
+# from this project's source; `tokens` is an image built on it with token
+# files of no value under /tokens and a certificate authority, so the
+# contract can start the image without a secret. tests/config-contract.sh
+# names the compose project after the checkout.
+
+services:
+
+  base:
+    image: mwaeckerlin/git-proxy
+    build: ../..
+
+  tokens:
+    image: ${GIT_PROXY_CONFIG_TOKENS_IMAGE:-git-proxy-config-tokens}
+    build:
+      context: .
+      additional_contexts:
+        mwaeckerlin/git-proxy: service:base
