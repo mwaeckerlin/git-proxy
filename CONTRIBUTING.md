@@ -6,6 +6,6 @@
 
 Every container of the test stacks runs as an unprivileged user, except GitLab CE, whose image runs only as root. No test stack mounts a directory of the host; the certificates and the token files of the end-to-end stack live in named volumes, which `tests/run-e2e.sh` removes with the stack.
 
-## Start Program
+## Startup program
 
 `run-git-proxy.cpp` is compiled in the build stage with `-Wall -Wextra -Werror`, so a warning stops the build. It reads every setting, writes the configuration from the templates in `conf/`, where every `@NAME@` is a value it fills in, and supervises nginx as PID 1.

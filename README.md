@@ -1,23 +1,29 @@
-# Git Proxy That Holds the Tokens
+# Git Proxy
 
-[mwaeckerlin/git-proxy] lets `git clone`, `git fetch` and `git push` over HTTPS work in a sandbox that holds no token. The sandbox talks plain git smart HTTP to the proxy, and the proxy adds the token of the git server, read from a Docker secret, and forwards the request to that server over HTTPS.
+[mwaeckerlin/git-proxy] lets a sandbox clone, fetch and push private repositories without holding an access token. The proxy reads each host's token from a Docker secret and authenticates Git smart HTTP requests over HTTPS.
 
 All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md), the fixed defects in [BUGS.md](BUGS.md), the architecture in [ARCHITECTURE.md](ARCHITECTURE.md), and how the tests run in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Why
+One image supports GitHub, GitLab and Gitea with the same settings. The sandbox reaches it on an internal network and uses normal Git URLs. Configured host and repository-path rules restrict forwarding to Git requests; the hosting service's API stays outside this route. Other hosts and request paths return 404.
 
-An AI agent runs its tools in a sandbox, and whatever the sandbox holds, the agent and every program it starts can read. A token for GitHub, GitLab or Gitea in the sandbox is a token the agent can print, send elsewhere or use for any call of the API. With this proxy the token stays outside: the sandbox reaches the proxy on an internal network, the proxy accepts the three requests of git smart HTTP on a repository path of the hosts it is configured for and nothing else, and the token reaches only that host.
-
-- the sandbox needs only `git config url."http://git-proxy:8080/<host>/".insteadOf https://<host>/`, no credential helper and no token
-- one image for every stack, the same settings for GitHub, GitLab and Gitea
-- the API of a server stays out of reach: an address that is no git request answers 404
-- a host that is not configured answers 404
-- the certificate of every HTTPS server is verified, against the system certificate authorities and an own one where `GIT_PROXY_CA_FILE` names it
-- headless image built on [mwaeckerlin/nginx]: no shell, runs as an unprivileged user
+The proxy verifies HTTPS certificates against the system certificate authorities and any additional authorities in `GIT_PROXY_CA_FILE`. Its [mwaeckerlin/nginx] runtime has no shell and runs as an unprivileged user.
 
 This is a production runtime image, built via the build-only [mwaeckerlin/very-base] and shipped on the runtime base [mwaeckerlin/scratch].
 
-## Configuration
+## Sandbox use
+
+An administrator provides the proxy address and configures the allowed hosts. Configure Git for the sandbox user to send a host's HTTPS URLs through that proxy:
+
+```bash
+git config --global url."http://git-proxy:8080/github.com/".insteadOf https://github.com/
+git clone https://github.com/owner/repo.git
+```
+
+Use the usual `git fetch` and `git push` commands inside the clone. Its `origin` keeps the HTTPS URL. The sandbox needs no credential helper or token. The proxy forwards Git smart HTTP requests; Git LFS uses other endpoints and is not forwarded.
+
+## Administration
+
+### Configuration
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -30,15 +36,15 @@ This is a production runtime image, built via the build-only [mwaeckerlin/very-b
 
 The proxy listens on port `8080`.
 
-### Token Forms
+### Token forms
 
-The proxy sends `Authorization: Basic <user>:<token>`, with the user of the entry:
+The proxy sends HTTP Basic authentication with the entry's username and its host's token. The `Authorization` header contains the Base64 encoding of `<user>:<token>`:
 
 | Server | Entry | Credentials sent | Source |
 | --- | --- | --- | --- |
-| GitHub, installation token of a GitHub App | `https://x-access-token@github.com` | `x-access-token:<token>` | GitHub documentation, «Authenticating as a GitHub App installation»: `git clone https://x-access-token:TOKEN@github.com/owner/repo.git` |
-| GitHub, personal access token | `https://<github-user>@github.com` | `<github-user>:<token>` | GitHub documentation, «Managing your personal access tokens»: the token in place of the password |
-| GitLab, personal, project or group access token | `https://oauth2@gitlab.example.org` | `oauth2:<token>` | GitLab documentation, «Personal access tokens»: any non-blank user name, the example uses `oauth2` |
+| GitHub, installation token of a GitHub App | `https://x-access-token@github.com` | `x-access-token:<token>` | [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation) |
+| GitHub, personal access token | `https://<github-user>@github.com` | `<github-user>:<token>` | [Personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens), used in place of the password |
+| GitLab, personal, project or group access token | `https://oauth2@gitlab.example.org` | `oauth2:<token>` | [GitLab personal access tokens](https://docs.gitlab.com/user/profile/personal_access_tokens/), with any non-blank username |
 | Gitea | `https://gitea.example.org` | `git:<token>` | Gitea takes the token as the password; the end-to-end suite measures it with the user `git` |
 
 A token needs the rights for what the sandbox does: reading the repository for clone and fetch, writing it for push. GitHub: Contents read and write; GitLab: `read_repository` and `write_repository`; Gitea: `write:repository`.
@@ -90,7 +96,7 @@ networks:
 
 With the configuration above, `git clone https://github.com/owner/repo.git` in the sandbox clones through the proxy, and `origin` of the clone keeps the address `https://github.com/owner/repo.git`.
 
-### Server Below a Path
+### Server below a path
 
 A server that a reverse proxy serves below a path gets the path in its entry. For a Gitea below `/gitea` of the host `git.example.org`, with the prefix removed by the reverse proxy:
 
@@ -105,17 +111,17 @@ A server that a reverse proxy serves below a path gets the path in its entry. Fo
 
 Below the path the rules of the proxy hold as at the root: `/git.example.org/gitea/api/…` answers 404, and `/git.example.org/…` without the path answers 404 as long as no entry names `git.example.org` alone. A certificate of `git.example.org` from an own CA needs that CA in `GIT_PROXY_CA_FILE`. Where the proxy runs in the same Docker network as the server, `http://gitea:3000` reaches it without the reverse proxy, with the token file `gitea:3000` and `url.http://git-proxy:8080/gitea:3000/.insteadOf http://gitea:3000/`; the token then travels unencrypted inside that network.
 
-### What Reaches the Server
+### Forwarded requests and logs
 
 Of the headers of a git client only `Content-Type`, `Content-Encoding`, `Content-Length`, `Accept`, `Accept-Encoding`, `User-Agent` and `Git-Protocol` reach the server, beside the `Authorization` of the proxy. A credential, a cookie, `Proxy-Authorization` and headers such as `X-Forwarded-For`, `X-Original-URL` or `X-HTTP-Method-Override` stay with the proxy. The server of a request comes from its path alone, not from its `Host` header or its request line, and a redirect of a server to another host reaches the client unchanged; the proxy follows none. The access log holds method, path, status and size; the error log of nginx names the request line of a failed request with its query, and no credential the proxy adds.
 
 The image carries a health check (`run-git-proxy --health`), so `docker ps` shows `healthy` once nginx answers on port 8080.
 
-### Token Change
+### Token changes
 
 The proxy watches `GIT_PROXY_TOKEN_DIR`. When a token file is written or replaced, it writes its configuration again and reloads nginx; the next request carries the new token, without a restart. This is what a GitHub App needs, whose installation token expires after one hour: a process beside the proxy writes the new token into a volume that `GIT_PROXY_TOKEN_DIR` names, best into a file beside it and renamed over the old one. A token file that is deleted takes its host out of the configuration: its requests answer 404 like those of a host that is not configured, the log says `git-proxy: the token file of <host> is gone, <host> answers 404 until it is back`, and the host comes back with its file. A token file that cannot be read, is empty or holds a space or a line break inside keeps the configuration of before, and the log names the file and ends with `the running configuration stays`. A Docker secret does not change while a container runs; its new value comes with a new container.
 
-### Errors at Start
+### Startup errors
 
 Every setting is checked before the configuration is written, and a wrong value stops the container with a message that names the setting. A message never shows the token of a token file, a password or the path of an entry; the user of an entry, which may be a token written in the wrong place, appears as `<user>`, and an entry whose host is a single word without a dot of 24 or more characters, such as the 40 hexadecimal digits of a Gitea token written alone, is named «an entry»:
 
@@ -126,7 +132,7 @@ Every setting is checked before the configuration is written, and a wrong value 
 
 [FEATURES.md](FEATURES.md) (F10) lists every check.
 
-### Security Trade-offs
+### Security trade-offs
 
 - **`http://` entries** send the token in clear text to that server. They exist for a server inside the same Docker network, such as a test instance; every server on another machine is reached over `https://`.
 - **Anybody on the network of the sandbox** can use the tokens for git requests on the configured hosts, which is the purpose of the proxy. The sandbox network is internal and carries the sandbox and the proxy alone.
@@ -135,7 +141,7 @@ Every setting is checked before the configuration is written, and a wrong value 
 - **No body size limit** by default, because a push carries packs of any size: a client on the network of the sandbox can send as much as the git server takes. `GIT_PROXY_MAX_BODY_SIZE` sets a limit; a push larger than the limit fails with 413.
 - **A token file that is deleted** stops the use of its token at once, and its host answers 404. **A token file that is broken**, empty or with a space inside, keeps the token of before in use, so a typo in a new token causes no outage; until the file is right again, the old token is sent, also when it was revoked on the server, which then refuses it.
 
-### Docker Compose Sample
+### Docker Compose sample
 
 `docker-compose.yml` runs the proxy without hosts, so every request answers 404:
 
@@ -143,7 +149,9 @@ Every setting is checked before the configuration is written, and a wrong value 
 - `npm start` (foreground) or `npm run start:daemon` (background)
 - stop with `Ctrl+C` (or `npm stop` for daemon mode)
 
-## Tests
+## Development
+
+### Tests
 
 `npm test` runs every group, and a red group does not stop the ones after it:
 
@@ -165,7 +173,7 @@ The GitHub simulator answers with the refusals recorded from github.com; [TESTS.
 npm test -- --from e2e
 ```
 
-## Publishing
+### Publishing
 
 The image is built and published for amd64 and arm64 by the reusable workflow of [mwaeckerlin/scratch], on every push to `master` and when a base image changed or the image is a week old. Each build is published as `latest`, `YYYYMMDD` (the day of the build), `<version>` from `package.json` and `<version>-YYYYMMDD`.
 

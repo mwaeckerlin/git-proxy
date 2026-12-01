@@ -6,13 +6,13 @@ Duration and job limit: the reusable workflow of `mwaeckerlin/scratch` sets no `
 
 The execution ID of an entry is its group and its name: `e2e:test_gitea.py::test_clone_private_repository` for a pytest test, `config:hosts_accepted` for a check of a contract script; the smallest unit `npm test` reruns is the group. The prerequisite of every entry is the stack of its group, which the group builds and starts; an entry with a further prerequisite names it. Every entry has one variant locally, the architecture of the machine, and two in the pipeline, amd64 and arm64.
 
-## End-to-End
+## End-to-end
 
 `tests/run-e2e.sh` builds the image under test and runs `tests/e2e/docker-compose.yml` on a fresh stack. The runner plays the sandbox: it sits on the internal network `sandbox` alone, holds no token, and uses git with the configuration of its environment, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, that sends every https address of a configured host to its proxy. Every container of the stack runs as an unprivileged user, except GitLab CE, whose image runs as root. At the start of the stack the service `certs` makes a certificate authority and the server certificates in the volume `certs`, valid for 30 days from that start. The servers:
 
 - **Gitea**: the real `gitea/gitea:latest-rootless`, https on port 3000 with a certificate of the CA of the stack; the script creates the user `tester` and its token with the Gitea command line, `setup.py` the repositories with the API.
 - **Gitea below a path**: an nginx under the name `git.example.org` that serves the same Gitea below `/gitea` and removes the prefix.
-- **GitHub simulator**: github.com cannot run in Docker. `tests/e2e/github/` serves the repository `owner/repo` with git-http-backend over https under the name `github.com`, sets a session cookie in every answer of git, and accepts only `Authorization: Basic x-access-token:<token>`, the form GitHub documents for the installation token of a GitHub App. Without credentials and with a wrong token it answers what github.com answered on 2026-11-02 to `curl -i https://github.com/mwaeckerlin/git-proxy-recording-probe.git/info/refs?service=git-upload-pack`: 401, `www-authenticate: Basic realm="GitHub"`, `content-type: text/plain; charset=UTF-8`, the text `Repository not found.` without credentials and `Invalid username or token. Password authentication is not supported for Git operations.` with `x-access-token` and a wrong token. The repository `owner/slow` answers its `info/refs` after 10 seconds.
+- **GitHub simulator**: github.com cannot run in Docker. `tests/e2e/github/` serves the repository `owner/repo` with git-http-backend over https under the name `github.com`, sets a session cookie in every answer of git, and accepts only HTTP Basic authentication of `x-access-token:<token>`, the form GitHub documents for the installation token of a GitHub App. Without credentials and with a wrong token it answers what github.com answered on 2026-11-02 to `curl -i https://github.com/mwaeckerlin/git-proxy-recording-probe.git/info/refs?service=git-upload-pack`: 401, `www-authenticate: Basic realm="GitHub"`, `content-type: text/plain; charset=UTF-8`, the text `Repository not found.` without credentials and `Invalid username or token. Password authentication is not supported for Git operations.` with `x-access-token` and a wrong token. The repository `owner/slow` answers its `info/refs` after 10 seconds.
 - **GitLab**: the real `gitlab/gitlab-ce` over http (`npm run test:e2e:gitlab`); `tests/e2e/gitlab-setup.rb` makes a personal access token of root and the private project `root/private` with its README, which it adds where GitLab created the project without one, and stops where the README is missing; GitLab reports healthy while its reconfigure still runs and restarts nginx, workhorse and gitaly at its end, so the script waits for the end of the reconfigure in the log of the container, or, where the log shows none, until after 10 minutes the sign-in page answers 200, then tries the setup up to five times, 30s apart, and prints every failed attempt; then it waits, at most 300s, until the web server of GitLab answers `http://gitlab/users/sign_in` with 200 under the name the proxy uses, and fails with `gitlab-ctl status` and the log of GitLab where it does not.
 
 The tokens are random values the script makes, or the tokens Gitea and GitLab make, and reach the proxies as Docker secrets from the environment of the script. After the tests the script searches the output of the runner and the operator, which prints every answer they received header by header, and every log of the proxies for each token and its Basic credentials.
@@ -62,7 +62,7 @@ The tokens are random values the script makes, or the tokens Gitea and GitLab ma
 - **F16** `tests/e2e/runner/test_limits.py` › test_body_above_the_limit_is_refused — with `GIT_PROXY_MAX_BODY_SIZE=1k` a POST of 2kB to `git-upload-pack` answers 413.
 - **F16** `tests/e2e/runner/test_limits.py` › test_default_accepts_the_same_body — with the default the same POST reaches the server, whose answer is no 413.
 
-## Image Contract
+## Image contract
 
 `tests/image-contract.sh` runs on the image `npm run test:image` builds.
 
@@ -71,7 +71,7 @@ The tokens are random values the script makes, or the tokens Gitea and GitLab ma
 - **F11** `tests/image-contract.sh` › configuration_written, mode_0600_nginx.conf, mode_0600_ca.pem — after `run-git-proxy -t` wrote the configuration, `/etc/nginx/nginx.conf`, which holds the tokens, and `/etc/nginx/ca.pem` have the mode 0600.
 - **F11** `tests/image-contract.sh` › healthcheck_declared, turns_healthy — the image declares the `HEALTHCHECK` `/usr/bin/run-git-proxy --health`, and a container started from it without hosts turns healthy within 60 seconds, the interval of the run shortened to 2 seconds.
 
-## Config Contract
+## Config contract
 
 `tests/config-contract.sh` runs `run-git-proxy -t` in the image under test and in an image built on it with token files of no value under `/tokens` (`tests/config/`); `tests/config/docker-compose.yml` builds both. An accepted value renders a configuration nginx accepts without a warning; a refused one stops with exit code 1, a message that starts with `git-proxy:` and holds the expected text, before nginx runs, and without a token of `tests/config/tokens`, without the password of the entry and without the word `contract`, which the user of one entry holds.
 
@@ -85,7 +85,7 @@ The tokens are random values the script makes, or the tokens Gitea and GitLab ma
 - **F10** `tests/config-contract.sh` › path_at_refused — `github.com/a@b` stops the start with «the path holds no '@'».
 - **F10, F14, F16** `tests/config-contract.sh` › resolver_refused, resolver_ipv6_refused, resolver_address_refused, timeout_refused, max_body_size_unit_refused, max_body_size_text_refused, max_body_size_empty_refused, token_dir_refused, token_dir_target_refused, token_dir_template_refused, ca_missing_refused, ca_no_certificate_refused — a resolver with `;`, an IPv6 resolver without brackets, an IPv4 address with a part above 255, a timeout with a unit, a body size with the unit `t`, with text after it and empty, a relative token directory, the token directories `/etc/nginx/` and `/etc/git-proxy`, a missing CA file and one without a certificate are refused with the name of the variable.
 
-## Compose Contract
+## Compose contract
 
 - **F12** `tests/compose-contract.sh` › docker-compose_publishes_no_port, readme_examples_publish_no_port, docker-compose_rendered_no_port, docker-compose_sandbox_internal, docker-compose_renders_without_warning, selftest_port_detected — neither `docker-compose.yml` nor a YAML example of the README publishes a port, the rendered stack has none and an internal network `sandbox`, it renders without a warning, and a published port is detected.
 
@@ -93,6 +93,6 @@ The tokens are random values the script makes, or the tokens Gitea and GitLab ma
 
 - **F1** `tests/audit.sh` › `npm run test:audit` builds `tests/audit/Dockerfile` without cache and runs pip-audit in a throwaway container over `tests/e2e/runner/requirements.txt`; a reported vulnerability fails the build. ID `audit/pip-audit`; needs network access to PyPI and the OSV database.
 
-## Workflow Contract
+## Workflow contract
 
 - **F13** `tests/workflow-contract.sh` of `mwaeckerlin/scratch` — the reusable workflow selects exactly the images a repository publishes and the tags it writes; this repository calls it from `.github/workflows/docker.yml`; it runs in the repository `mwaeckerlin/scratch`, not in `npm test` of this one.

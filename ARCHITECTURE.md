@@ -1,4 +1,4 @@
-# Architecture of mwaeckerlin/git-proxy
+# Git Proxy architecture
 
 | Entry | Value |
 | --- | --- |
@@ -107,7 +107,7 @@ admin --> proxy : hosts, token files
 | Partner | Exchanged |
 | --- | --- |
 | Sandbox | git smart HTTP on `http://<proxy>:8080/<host>[/<path>]/<owner>/<repo>[.git]/…`, without credentials |
-| Git server | the same request on `https://<host>[/<path>]/…` with `Authorization: Basic <user>:<token>` |
+| Git server | the same request on `https://<host>[/<path>]/…` with HTTP Basic authentication of `<user>:<token>` |
 | Administrator | the settings of [README.md](README.md), section Configuration, and the token files |
 
 ### 3.2 Technical Context

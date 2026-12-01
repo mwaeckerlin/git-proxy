@@ -1,4 +1,5 @@
-# Changelog
+- 2026-12-01 **1.0.2**
+    - The README separates sandbox use, administration and development, explains Basic authentication and links to the token providers' documentation.
 
 - 2026-12-01 **1.0.1**
     - The end-to-end tests of the headers and the query match what the git server sees, and the wait for the GitLab start in the end-to-end stack no longer stops on a closed pipe and continues when GitLab answers its sign-in page without the expected log line
