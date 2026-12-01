@@ -1,3 +1,6 @@
+- 2026-12-01 **1.0.3**
+    - A push cancels the running pipeline of an earlier commit of the same branch
+
 - 2026-12-01 **1.0.2**
     - The README separates sandbox use, administration and development, explains Basic authentication and links to the token providers' documentation.
 
