@@ -1,3 +1,8 @@
+- 2026-12-02 **1.0.5**
+    - `npm test` no longer runs `npm run build` before its checks; the checks still build a private test image of their own
+    - New test groups `pipeline` (no test script builds an image), `ownership` (a test stack is removed only when every container, volume and network of it carries the label of the checkout, and every run cleans up on every way out) and `unprivileged` (every helper image and container of the tests runs as an unprivileged user)
+    - The end-to-end GitLab runs from the Cloud Native GitLab images (secrets, PostgreSQL, Redis, Gitaly, migrations, Rails, Workhorse) as an unprivileged user in place of the GitLab CE image that runs as root, and is reached as `gitlab:8181`
+
 - 2026-12-01 **1.0.4**
     - A push never cancels a run that a person started by hand
 

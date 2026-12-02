@@ -17,7 +17,7 @@ def test_no_secret_in_the_sandbox():
     assert names == []
 
 
-@pytest.mark.parametrize("host, port", [("gitea", 3000), ("github.com", 443), ("git.example.org", 443), ("gitlab", 80)])
+@pytest.mark.parametrize("host, port", [("gitea", 3000), ("github.com", 443), ("git.example.org", 443), ("gitlab", 8181)])
 def test_git_server_is_not_reachable_from_the_sandbox(host, port):
     with pytest.raises(OSError):
         socket.create_connection((host, port), timeout=5).close()

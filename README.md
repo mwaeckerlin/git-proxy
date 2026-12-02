@@ -158,12 +158,15 @@ Every setting is checked before the configuration is written, and a wrong value 
 | Group | Checks |
 | --- | --- |
 | `npm run test:docs` | every feature of [FEATURES.md](FEATURES.md) has a test in [TESTS.md](TESTS.md), no test is skipped |
+| `npm run test:pipeline` | no npm script of the tests builds the product image; the test scripts build a private test image of their own |
 | `npm run test:compose` | neither `docker-compose.yml` nor an example of this README publishes a port, the network of the clients is internal |
 | `npm run test:audit` | pip-audit in a throwaway container over the requirements of the end-to-end runner |
 | `npm run test:image` | the image is headless, runs as an unprivileged user and writes its configuration with mode 0600 |
 | `npm run test:config` | every setting is checked before the start, and the message never shows a token |
+| `npm run test:ownership` | the scripts of the tests remove a stack only when every container, volume and network of it carries the label of the checkout, and clean up on every way out |
+| `npm run test:unprivileged` | every helper image and container of the tests runs as an unprivileged user |
 | `npm run test:e2e` | clone, fetch and push against a real Gitea over HTTPS with an own CA, the same Gitea below a path behind a reverse proxy, and a GitHub simulator, the refusals, the timeout, a host no resolver knows, the body size limit, the token change, and a search of everything the sandbox received and every log of the proxies for the tokens |
-| `npm run test:e2e:gitlab` | clone, fetch and push against a real GitLab CE |
+| `npm run test:e2e:gitlab` | clone, fetch and push against a real GitLab CE made of the Cloud Native GitLab images |
 
 The GitHub simulator answers with the refusals recorded from github.com; [TESTS.md](TESTS.md) names the recording.
 

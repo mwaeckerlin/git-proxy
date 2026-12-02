@@ -1,11 +1,14 @@
 # E2E stack: the image under test in front of a real Gitea over https with a
 # certificate authority of the stack, a GitHub simulator over https with the
-# answers recorded from github.com, and a real GitLab CE (profile gitlab).
+# answers recorded from github.com, and a real GitLab CE of the Cloud Native
+# GitLab images (profile gitlab).
 #
 # The networks are the ones of an agent stack: the runner plays the sandbox
 # and sits on the internal network sandbox alone, so it reaches the proxies
 # and nothing else; the proxies reach the git servers on the network
-# upstream. Only setup and the operator hold a token.
+# upstream. The components of GitLab talk on the internal network
+# gitlab-backend, and only Workhorse also sits on upstream. Only setup and the
+# operator hold a token. Every container runs as an unprivileged user.
 #
 #   base            builds mwaeckerlin/git-proxy from this project
 #   certs           makes a certificate authority and the certificates of
@@ -14,7 +17,16 @@
 #   github          GitHub simulator, https on port 443 under the name github.com
 #   prefix          a reverse proxy under the name git.example.org that serves
 #                   gitea below /gitea and removes the prefix
-#   gitlab          real GitLab CE, http on port 80 (profile gitlab)
+#   gitlab-secrets  makes the secrets the GitLab components share in the volume
+#                   gitlab-secrets (profile gitlab)
+#   postgres        PostgreSQL of GitLab (profile gitlab)
+#   redis           Redis of GitLab (profile gitlab)
+#   gitaly          Gitaly, the repository storage of GitLab (profile gitlab)
+#   migrations      creates and seeds the database of GitLab, then ends
+#                   (profile gitlab)
+#   webservice      Rails of GitLab, http on port 8080 (profile gitlab)
+#   workhorse       Workhorse in front of webservice, http on port 8181 under
+#                   the name gitlab (profile gitlab)
 #   proxy           Gitea, Gitea below git.example.org/gitea and GitHub with
 #                   the right tokens and the CA
 #   proxy-wrong     the same hosts with wrong tokens: the servers refuse
@@ -29,7 +41,14 @@
 #                   first token of proxy-rotating
 #   runner          the sandbox: git and HTTP requests through the proxies
 #   operator        replaces the token of proxy-rotating
-# the compose project is named by tests/run-e2e.sh after the checkout
+# tests/run-e2e.sh names the compose project and the image tags after the
+# checkout; the machine queue attributes the containers, volumes and networks
+# to the run that started them, and the runner removes only a stack whose
+# resources carry its owner
+
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  git-proxy.e2e-owner: ${E2E_OWNER:?run the stack through tests/run-e2e.sh}
 
 x-certs: &certs
   certs:
@@ -38,7 +57,8 @@ x-certs: &certs
 # every proxy runs the image that base builds, with the CA of the stack at the
 # path GIT_PROXY_CA_FILE names
 x-proxy: &proxy
-  image: mwaeckerlin/git-proxy
+  labels: *labels
+  image: ${E2E_IMAGE:?run the stack through tests/run-e2e.sh}
   pull_policy: never
   user: somebody
   depends_on: *certs
@@ -49,18 +69,31 @@ x-proxy: &proxy
     - upstream
 
 x-runner: &runner
-  image: git-proxy-e2e-runner
+  labels: *labels
+  image: git-proxy-e2e-runner:${E2E_TAG:?run the stack through tests/run-e2e.sh}
   build: runner
   user: tester
+
+# one release of the Cloud Native GitLab images for every GitLab component:
+# Rails, Workhorse and Gitaly of different releases do not work together
+x-cng: &cng
+  CNG_REGISTRY: registry.gitlab.com/gitlab-org/build/cng
+  CNG_TAG: v19.6.2
+
+x-gitlab-secrets: &gitlab-secrets
+  gitlab-secrets:
+    condition: service_completed_successfully
 
 services:
 
   base:
-    image: mwaeckerlin/git-proxy
+    labels: *labels
+    image: ${E2E_IMAGE:?run the stack through tests/run-e2e.sh}
     build: ../..
 
   certs:
-    image: git-proxy-e2e-certs
+    labels: *labels
+    image: git-proxy-e2e-certs:${E2E_TAG:?run the stack through tests/run-e2e.sh}
     build: certs
     user: certs
     volumes:
@@ -68,6 +101,7 @@ services:
     network_mode: none
 
   gitea:
+    labels: *labels
     image: gitea/gitea:latest-rootless
     user: "1000:1000"
     depends_on: *certs
@@ -95,7 +129,8 @@ services:
       - upstream
 
   github:
-    image: git-proxy-e2e-github
+    labels: *labels
+    image: git-proxy-e2e-github:${E2E_TAG:?run the stack through tests/run-e2e.sh}
     build: github
     user: nginx
     depends_on: *certs
@@ -114,7 +149,8 @@ services:
           - github.com
 
   prefix:
-    image: git-proxy-e2e-prefix
+    labels: *labels
+    image: git-proxy-e2e-prefix:${E2E_TAG:?run the stack through tests/run-e2e.sh}
     build: prefix
     user: nginx
     depends_on: *certs
@@ -130,21 +166,169 @@ services:
         aliases:
           - git.example.org
 
-  gitlab:
+  # GitLab CE from its Cloud Native images, after development/compose/docker-compose.yml
+  # of gitlab-org/build/CNG, without host binds and without the cgroup init of Gitaly
+  gitlab-secrets:
+    labels: *labels
     profiles: [gitlab]
-    image: gitlab/gitlab-ce
+    image: git-proxy-e2e-gitlab-secrets:${E2E_TAG:?run the stack through tests/run-e2e.sh}
+    build: gitlab-secrets
+    user: secrets
+    volumes:
+      - gitlab-secrets:/secrets
+    network_mode: none
+
+  postgres:
+    labels: *labels
+    profiles: [gitlab]
+    # 17 is the lowest major GitLab 19.6 accepts
+    image: postgres:17
+    user: postgres
     shm_size: 256m
+    command: ["postgres", "-c", "max_locks_per_transaction=128"]
+    depends_on: *gitlab-secrets
     environment:
-      GITLAB_OMNIBUS_CONFIG: |
-        external_url 'http://gitlab'
-        puma['worker_processes'] = 0
-        sidekiq['concurrency'] = 5
-        prometheus_monitoring['enable'] = false
-        gitlab_rails['usage_ping_enabled'] = false
-        gitlab_kas['enable'] = false
-        registry['enable'] = false
+      POSTGRES_USER: gitlab
+      POSTGRES_DB: gitlabhq_production
+      POSTGRES_PASSWORD_FILE: /etc/gitlab-secrets/postgres_password
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+      - gitlab-postgres:/var/lib/postgresql/data
+    # over TCP: the server of the first initialisation listens on its socket only
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "gitlab", "-d", "gitlabhq_production"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
     networks:
-      - upstream
+      - gitlab-backend
+
+  redis:
+    labels: *labels
+    profiles: [gitlab]
+    image: redis
+    user: redis
+    command: ["redis-server", "/etc/gitlab-secrets/redis.conf"]
+    depends_on: *gitlab-secrets
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+      - gitlab-redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /etc/gitlab-secrets/redis_password)\" redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    networks:
+      - gitlab-backend
+
+  gitaly:
+    labels: *labels
+    profiles: [gitlab]
+    image: git-proxy-e2e-gitaly:${E2E_TAG:?run the stack through tests/run-e2e.sh}
+    build:
+      context: gitaly
+      args: *cng
+    user: git
+    depends_on: *gitlab-secrets
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+      - gitlab-repositories:/home/git/repositories
+      - gitlab-gitaly-log:/var/log/gitaly
+    healthcheck:
+      test: ["CMD", "/scripts/healthcheck"]
+      interval: 2s
+      timeout: 10s
+      retries: 90
+    networks:
+      - gitlab-backend
+
+  migrations:
+    labels: *labels
+    profiles: [gitlab]
+    image: git-proxy-e2e-gitlab-rails:${E2E_TAG:?run the stack through tests/run-e2e.sh}
+    pull_policy: never
+    user: git
+    command: ["/scripts/wait-for-deps", "/scripts/db-migrate"]
+    environment:
+      # the check of the schema waits for migrations this job has yet to run
+      BYPASS_SCHEMA_VERSION: "true"
+      GITLAB_ROOT_USERNAME: root
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+      - gitlab-migrations-data:/var/opt/gitlab
+      - gitlab-migrations-log:/var/log
+    networks:
+      - gitlab-backend
+
+  webservice:
+    labels: *labels
+    profiles: [gitlab]
+    image: git-proxy-e2e-gitlab-rails:${E2E_TAG:?run the stack through tests/run-e2e.sh}
+    build:
+      context: gitlab-rails
+      args: *cng
+    user: git
+    command: ["/scripts/wait-for-deps", "/scripts/process-wrapper"]
+    environment:
+      WORKER_PROCESSES: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gitaly:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+      - gitlab-webservice-data:/var/opt/gitlab
+      - gitlab-webservice-log:/var/log
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/-/readiness"]
+      interval: 5s
+      timeout: 10s
+      retries: 300
+    networks:
+      - gitlab-backend
+
+  workhorse:
+    labels: *labels
+    profiles: [gitlab]
+    image: git-proxy-e2e-gitlab-workhorse:${E2E_TAG:?run the stack through tests/run-e2e.sh}
+    build:
+      context: gitlab-workhorse
+      args: *cng
+    user: git
+    environment:
+      GITLAB_WORKHORSE_AUTH_BACKEND: http://webservice:8080
+      GITLAB_WORKHORSE_SECRET_FILE: /etc/gitlab-secrets/gitlab_workhorse_secret
+    depends_on:
+      redis:
+        condition: service_healthy
+      gitaly:
+        condition: service_healthy
+      webservice:
+        condition: service_healthy
+    volumes:
+      - gitlab-secrets:/etc/gitlab-secrets:ro
+    healthcheck:
+      test: ["CMD", "/scripts/healthcheck"]
+      interval: 2s
+      timeout: 10s
+      retries: 90
+    networks:
+      gitlab-backend:
+      upstream:
+        aliases:
+          - gitlab
 
   proxy:
     <<: *proxy
@@ -211,10 +395,10 @@ services:
     <<: *proxy
     profiles: [gitlab]
     environment:
-      GIT_PROXY_HOSTS: http://oauth2@gitlab
+      GIT_PROXY_HOSTS: http://oauth2@gitlab:8181
     secrets:
       - source: gitlab_token
-        target: gitlab
+        target: gitlab:8181
 
   setup:
     <<: *runner
@@ -240,8 +424,8 @@ services:
       GIT_CONFIG_VALUE_0: https://gitea:3000/
       GIT_CONFIG_KEY_1: url.http://proxy:8080/github.com/.insteadOf
       GIT_CONFIG_VALUE_1: https://github.com/
-      GIT_CONFIG_KEY_2: url.http://proxy-gitlab:8080/gitlab/.insteadOf
-      GIT_CONFIG_VALUE_2: http://gitlab/
+      GIT_CONFIG_KEY_2: url.http://proxy-gitlab:8080/gitlab:8181/.insteadOf
+      GIT_CONFIG_VALUE_2: http://gitlab:8181/
       GIT_CONFIG_KEY_3: url.http://proxy:8080/git.example.org/gitea/.insteadOf
       GIT_CONFIG_VALUE_3: https://git.example.org/gitea/
     # tests/run-e2e.sh names the test files of each run
@@ -273,9 +457,35 @@ secrets:
 
 volumes:
   certs:
+    labels: *labels
   tokens:
+    labels: *labels
+  # one volume for every path an image of GitLab declares as a volume, so none is anonymous
+  gitlab-secrets:
+    labels: *labels
+  gitlab-postgres:
+    labels: *labels
+  gitlab-redis:
+    labels: *labels
+  gitlab-repositories:
+    labels: *labels
+  gitlab-gitaly-log:
+    labels: *labels
+  gitlab-migrations-data:
+    labels: *labels
+  gitlab-migrations-log:
+    labels: *labels
+  gitlab-webservice-data:
+    labels: *labels
+  gitlab-webservice-log:
+    labels: *labels
 
 networks:
   sandbox:
     internal: true
+    labels: *labels
   upstream:
+    labels: *labels
+  gitlab-backend:
+    internal: true
+    labels: *labels

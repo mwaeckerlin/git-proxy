@@ -1,0 +1,2 @@
+production:
+  url: redis://:<%= File.read('/etc/gitlab-secrets/redis_password').strip %>@redis:6379

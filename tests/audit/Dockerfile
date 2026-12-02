@@ -5,3 +5,5 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
 RUN pip install --no-cache-dir pip-audit
 COPY --from=runner requirements.txt /audit/runner.txt
 RUN pip-audit -r /audit/runner.txt
+# the image is built for its audit step and never started
+USER 65534:65534

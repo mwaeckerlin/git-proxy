@@ -1,0 +1,75 @@
+# Adapted from development/compose/mnt/shared/webservice-config/gitlab.yml.erb
+# of gitlab-org/build/CNG: GitLab answers as http://gitlab:8181, the address of
+# Workhorse; Pages, the container registry and KAS do not run in the stack.
+production: &base
+  gitlab:
+    host: gitlab
+    port: 8181
+    https: false
+    trusted_proxies:
+    email_from: example@example.com
+    email_display_name: GitLab
+    email_reply_to: noreply@example.com
+    email_subject_suffix: ''
+    default_projects_features:
+      issues: true
+      merge_requests: true
+      wiki: true
+      snippets: true
+      builds: true
+      container_registry: false
+  incoming_email:
+    enabled: false
+  artifacts:
+    enabled: true
+  lfs:
+    enabled: false
+    object_store:
+      enabled: false
+  pages:
+    enabled: false
+  mattermost:
+    enabled: false
+  gravatar:
+  registry:
+    enabled: false
+  gitlab_ci:
+  ldap:
+    enabled: false
+  kerberos:
+    enabled: false
+  omniauth:
+    enabled: false
+  shared:
+  gitaly:
+    client_path: /home/git/gitaly/bin
+    token: <%= File.read('/etc/gitlab-secrets/gitaly_token').strip %>
+  repositories:
+    storages:
+      default:
+        path: /var/opt/gitlab/repo
+        gitaly_address: tcp://gitaly:8075
+  backup:
+    path: "tmp/backups"
+  gitlab_shell:
+    path: /home/git/gitlab-shell/
+    hooks_path: /home/git/gitlab-shell/hooks/
+    secret_file: /etc/gitlab-secrets/gitlab_shell_secret
+    upload_pack: true
+    receive_pack: true
+  workhorse:
+    secret_file: /etc/gitlab-secrets/gitlab_workhorse_secret
+  git:
+    bin_path: /usr/bin/git
+  webpack:
+  monitoring:
+    ip_whitelist:
+      - 127.0.0.0/8
+    web_exporter:
+      enabled: false
+    sidekiq_exporter:
+  extra:
+  rack_attack:
+    git_basic_auth:
+  gitlab_kas:
+    enabled: false

@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/git-proxy",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "scripts": {
     "build": "docker compose build",
     "build:doc": "plantuml -tsvg ARCHITECTURE.md",
@@ -11,10 +11,13 @@
     "deploy": "docker compose push",
     "test": "bash tests/run-all.sh",
     "test:docs": "bash tests/docs-contract.sh",
+    "test:pipeline": "bash tests/pipeline-contract.sh",
     "test:compose": "bash tests/compose-contract.sh",
     "test:audit": "bash tests/audit.sh",
-    "test:image": "npm run build && bash tests/image-contract.sh mwaeckerlin/git-proxy",
-    "test:config": "bash tests/config-contract.sh mwaeckerlin/git-proxy",
+    "test:image": "bash tests/image-check.sh image",
+    "test:config": "bash tests/image-check.sh config",
+    "test:ownership": "bash tests/stack-ownership.sh",
+    "test:unprivileged": "bash tests/unprivileged-contract.sh",
     "test:e2e": "bash tests/run-e2e.sh",
     "test:e2e:gitlab": "bash tests/run-e2e.sh gitlab"
   }

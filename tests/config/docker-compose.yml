@@ -2,16 +2,17 @@
 # from this project's source; `tokens` is an image built on it with token
 # files of no value under /tokens and a certificate authority, so the
 # contract can start the image without a secret. tests/config-contract.sh
-# names the compose project after the checkout.
+# names the compose project after the checkout and gives both images a tag of
+# this checkout; the stack starts no container of this compose file.
 
 services:
 
   base:
-    image: mwaeckerlin/git-proxy
+    image: ${E2E_IMAGE:?run the stack through tests/run-e2e.sh}
     build: ../..
 
   tokens:
-    image: ${GIT_PROXY_CONFIG_TOKENS_IMAGE:-git-proxy-config-tokens}
+    image: ${GIT_PROXY_CONFIG_TOKENS_IMAGE:?run the images through tests/config-contract.sh}
     build:
       context: .
       additional_contexts:

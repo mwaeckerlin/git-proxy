@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the e2e suite on a fresh stack (tests/e2e/docker-compose.yml):
 #   bash tests/run-e2e.sh          real Gitea over https and the GitHub simulator
-#   bash tests/run-e2e.sh gitlab   real GitLab CE
+#   bash tests/run-e2e.sh gitlab   real GitLab CE of the Cloud Native GitLab images
 # The tokens are made here and reach the containers as Docker secrets from the
 # environment of this script, never on a command line. After the tests, the
 # output of the runner and the operator and every log of the proxies are
@@ -15,6 +15,10 @@ cd "$(dirname "$0")/.."
 # follow on the same stack, and the next run without it removes it
 PROFILE=""
 KEEP=""
+# the waits for GitLab: the attempts and the pauses between them, with the values the real GitLab needs
+WEB_ATTEMPTS="${GITLAB_WEB_ATTEMPTS:-60}"
+POLL_PAUSE="${GITLAB_POLL_PAUSE:-5}"
+SETUP_PAUSE="${GITLAB_SETUP_PAUSE:-30}"
 for argument in "$@"; do
     case "${argument}" in
         gitlab) PROFILE=gitlab ;;
@@ -22,13 +26,22 @@ for argument in "$@"; do
         *) echo "usage: tests/run-e2e.sh [gitlab] [--keep]" >&2; exit 2 ;;
     esac
 done
-# the compose project of this checkout: the stack of another checkout, and a
-# project of anybody else, are never touched by the cleanup below
-PROJECT="git-proxy-e2e-$(printf '%s' "${PWD}" | sha256sum | cut -c1-8)"
-COMPOSE=(docker compose -p "${PROJECT}" -f tests/e2e/docker-compose.yml)
+# the stack of this checkout: its compose project, its image tags and its lock
+# belong to the checkout; the stack of another checkout, and a project of
+# anybody else, are never touched by the cleanup below. GitLab runs in a stack
+# of its own, with a lock of its own, so both parts can run at the same time.
+source tests/stack.sh
 if [[ "${PROFILE}" == gitlab ]]; then
-    COMPOSE=(docker compose -p "${PROJECT}-gitlab" -f tests/e2e/docker-compose.yml --profile gitlab)
+    stack_use git-proxy-e2e-gitlab
+    COMPOSE=(docker compose -f tests/e2e/docker-compose.yml --profile gitlab)
+    export E2E_TAG="${E2E_OWNER}-gitlab"
+else
+    stack_use git-proxy-e2e
+    COMPOSE=(docker compose -f tests/e2e/docker-compose.yml)
+    export E2E_TAG="${E2E_OWNER}"
 fi
+# the image under test, built by this run from this checkout under its own tag
+export E2E_IMAGE="git-proxy-test:${E2E_TAG}"
 EXIT=0
 
 random_token() {
@@ -42,13 +55,25 @@ GIT_PROXY_E2E_GITEA_TOKEN="not-made-yet"
 GIT_PROXY_E2E_GITLAB_TOKEN="not-made-yet"
 
 # removes the containers, networks and volumes of this run's project, the
-# stack of an earlier run of this checkout included; the images stay, they are
-# tagged by name and the next build replaces them
+# stack of an earlier run of this checkout included, then the images this run
+# built under the tags of its stack; a stack with a resource of another owner
+# stays, and a removal that fails fails the run
+IMAGES=("${E2E_IMAGE}" "git-proxy-e2e-runner:${E2E_TAG}" "git-proxy-e2e-certs:${E2E_TAG}"
+    "git-proxy-e2e-github:${E2E_TAG}" "git-proxy-e2e-prefix:${E2E_TAG}")
+# the components of GitLab, in the order they start; Workhorse is the last
+GITLAB_SERVICES=(gitlab-secrets postgres redis gitaly migrations webservice workhorse)
+if [[ "${PROFILE}" == gitlab ]]; then
+    IMAGES+=("git-proxy-e2e-gitlab-secrets:${E2E_TAG}" "git-proxy-e2e-gitaly:${E2E_TAG}"
+        "git-proxy-e2e-gitlab-rails:${E2E_TAG}" "git-proxy-e2e-gitlab-workhorse:${E2E_TAG}")
+fi
 cleanup() {
-    "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1 || true
+    stack_down && stack_image_rm "${IMAGES[@]}"
 }
-[[ -n "${KEEP}" ]] || trap cleanup EXIT
-cleanup
+stack_down || exit 1
+if [[ -z "${KEEP}" ]]; then
+    STACK_CLEANUP=cleanup
+    trap stack_finish EXIT
+fi
 
 echo "==> Building test stack..."
 "${COMPOSE[@]}" build --quiet || exit 1
@@ -81,82 +106,76 @@ wait_for_log() {
 }
 
 if [[ "${PROFILE}" == gitlab ]]; then
-    echo "==> Starting GitLab CE, which takes several minutes..."
-    if ! "${COMPOSE[@]}" up -d --wait --wait-timeout 1500 gitlab; then
-        echo "FAIL: GitLab did not become healthy"
-        "${COMPOSE[@]}" logs --tail 80 gitlab
+    # the state of every GitLab component and the end of its log, after a failure
+    gitlab_state() {
+        "${COMPOSE[@]}" ps -a "${GITLAB_SERVICES[@]}" 2>&1
+        "${COMPOSE[@]}" logs --tail "$1" "${GITLAB_SERVICES[@]}" 2>&1
+    }
+    # Workhorse is healthy once Rails answers its readiness check, which needs the
+    # migrations ended with 0, and Gitaly, PostgreSQL and Redis are healthy
+    echo "==> Starting the components of GitLab CE, which takes several minutes..."
+    if ! "${COMPOSE[@]}" up -d --wait --wait-timeout 1500 workhorse; then
+        echo "FAIL: the components of GitLab did not become healthy"
+        gitlab_state 80
         exit 1
     fi
-    # GitLab reports healthy while its reconfigure still runs and restarts
-    # its services; the end of the reconfigure is a line of its log. The log is
-    # read into a variable first: `grep -q` in a pipe ends at the first match,
-    # the writer then dies of SIGPIPE, and `pipefail` makes the whole pipe fail
-    # although the line is there. Where the line never comes, as in the first
-    # pipeline run on arm64, which waited 25 minutes while GitLab was serving,
-    # the sign-in page answering 200 after 10 minutes ends the wait; the setup
-    # below tries up to five times and the web server is awaited again.
-    gitlab_reconfigured() {
-        local log
-        log=$("${COMPOSE[@]}" logs --no-log-prefix gitlab 2>&1)
-        grep -q -E "gitlab Reconfigured!|Running handlers complete" <<< "${log}"
-    }
+    # the migrations ended with 0; a state that cannot be read is no success
+    if ! MIGRATED=$("${COMPOSE[@]}" ps -a --format '{{.State}} {{.ExitCode}}' migrations 2>&1); then
+        echo "FAIL: the state of the migrations of GitLab could not be read: ${MIGRATED}"
+        gitlab_state 80
+        exit 1
+    fi
+    if [[ "${MIGRATED}" != "exited 0" ]]; then
+        echo "FAIL: the migrations of GitLab did not end with 0: ${MIGRATED}"
+        gitlab_state 80
+        exit 1
+    fi
+    echo "==> The migrations of GitLab ended with 0, and its components are healthy"
+    # the status code of the sign-in page; the answer of a call that failed is no status code
     gitlab_web() {
-        "${COMPOSE[@]}" exec -T gitlab curl -s -o /dev/null -m 10 -w '%{http_code}' http://gitlab/users/sign_in 2>&1
+        local code
+        if ! code=$("${COMPOSE[@]}" exec -T workhorse curl -s -o /dev/null -m 10 -w '%{http_code}' http://gitlab:8181/users/sign_in 2>&1); then
+            echo "failed: ${code}"
+            return 1
+        fi
+        echo "${code}"
     }
-    RECONFIGURED=""
-    for attempt in $(seq 1 300); do
-        if gitlab_reconfigured; then
-            RECONFIGURED=1
-            break
-        fi
-        if [[ ${attempt} -ge 120 && "$(gitlab_web)" == "200" ]]; then
-            echo "==> The log of GitLab shows no end of the reconfigure after 10 minutes; GitLab answers the sign-in page with 200, the setup goes on"
-            RECONFIGURED=1
-            break
-        fi
-        sleep 5
-    done
-    if [[ -z "${RECONFIGURED}" ]]; then
-        echo "FAIL: the reconfigure of GitLab did not end"
-        "${COMPOSE[@]}" logs --tail 80 gitlab
-        exit 1
-    fi
-    "${COMPOSE[@]}" cp tests/e2e/gitlab-setup.rb gitlab:/tmp/gitlab-setup.rb > /dev/null || exit 1
-    # `gitlab-rails runner` stops while Rails still boots, and the boot sends
-    # no event: up to five attempts, 30s apart
+    # `rails runner` boots Rails anew and fails while Gitaly or the database
+    # do not answer yet, which sends no event: up to five attempts, 30s apart
     GIT_PROXY_E2E_GITLAB_TOKEN=""
     for attempt in 1 2 3 4 5; do
-        SETUP=$("${COMPOSE[@]}" exec -T gitlab gitlab-rails runner /tmp/gitlab-setup.rb 2>&1)
-        GIT_PROXY_E2E_GITLAB_TOKEN=$(grep -oE '^TOKEN=[^[:space:]]+' <<< "${SETUP}" | cut -d= -f2-)
+        if SETUP=$("${COMPOSE[@]}" exec -T webservice /srv/gitlab/bin/rails runner -e production /srv/gitlab-e2e/gitlab-setup.rb 2>&1); then
+            GIT_PROXY_E2E_GITLAB_TOKEN=$(grep -oE '^TOKEN=[^[:space:]]+' <<< "${SETUP}" | cut -d= -f2-)
+        else
+            GIT_PROXY_E2E_GITLAB_TOKEN=""
+        fi
         [[ -n "${GIT_PROXY_E2E_GITLAB_TOKEN}" ]] && break
         echo "==> GitLab setup, attempt ${attempt}, made no token:"
-        grep -v -E '^[[:space:]]+from /opt/gitlab/embedded/lib/ruby/' <<< "${SETUP}"
-        [[ ${attempt} -lt 5 ]] && sleep 30
+        grep -v -E '^[[:space:]]+from /usr/local/lib/ruby/' <<< "${SETUP}"
+        [[ ${attempt} -lt 5 ]] && sleep "${SETUP_PAUSE}"
     done
     if [[ -z "${GIT_PROXY_E2E_GITLAB_TOKEN}" ]]; then
         echo "FAIL: GitLab setup made no token in five attempts"
+        gitlab_state 40
         exit 1
     fi
-    # the web server of GitLab, asked under the name the proxy uses, refuses
-    # connections for a while after the setup; at most 300s
+    # Workhorse, asked under the name the proxy uses, passes the sign-in page of Rails on; at most 300s
     WEB=""
-    for _ in $(seq 1 60); do
-        WEB=$("${COMPOSE[@]}" exec -T gitlab curl -s -o /dev/null -m 10 -w '%{http_code}' http://gitlab/users/sign_in 2>&1)
+    for _ in $(seq 1 "${WEB_ATTEMPTS}"); do
+        WEB=$(gitlab_web)
         [[ "${WEB}" == "200" ]] && break
-        sleep 5
+        sleep "${POLL_PAUSE}"
     done
     if [[ "${WEB}" != "200" ]]; then
-        echo "FAIL: GitLab answers http://gitlab/users/sign_in with ${WEB} after 300s"
-        "${COMPOSE[@]}" exec -T gitlab gitlab-ctl status 2>&1
-        "${COMPOSE[@]}" logs --tail 80 gitlab
+        echo "FAIL: GitLab answers http://gitlab:8181/users/sign_in with ${WEB} after $((WEB_ATTEMPTS * POLL_PAUSE))s"
+        gitlab_state 80
         exit 1
     fi
     "${COMPOSE[@]}" up -d proxy-gitlab || exit 1
     run_tests runner proxy-gitlab:8080 test_gitlab.py
     if [[ ${EXIT} -ne 0 ]]; then
         echo "==> State of GitLab after the failure..."
-        "${COMPOSE[@]}" exec -T gitlab gitlab-ctl status 2>&1
-        "${COMPOSE[@]}" logs --tail 60 gitlab
+        gitlab_state 60
     fi
     PROXIES=(proxy-gitlab)
 else
@@ -184,7 +203,11 @@ else
 fi
 
 echo "==> Searching what the sandbox received and the logs of the proxies for the tokens..."
-LOGS=$("${COMPOSE[@]}" logs --no-color "${PROXIES[@]}" 2>&1)
+if ! LOGS=$("${COMPOSE[@]}" logs --no-color "${PROXIES[@]}" 2>&1); then
+    echo "FAIL: the logs of the proxies could not be read: ${LOGS}"
+    EXIT=1
+    LOGS=""
+fi
 if [[ -z "${OUTPUT}" || -z "${LOGS}" ]]; then
     echo "FAIL: nothing to search"
     EXIT=1

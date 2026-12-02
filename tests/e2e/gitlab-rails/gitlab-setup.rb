@@ -1,5 +1,5 @@
-# Run by tests/run-e2e.sh through `gitlab-rails runner` in the GitLab CE of
-# the test stack: a personal access token of root for git over http, and the
+# Run by tests/run-e2e.sh through `rails runner` in the webservice of the
+# GitLab CE of the test stack: a personal access token of root for git over http, and the
 # private project root/private with a README. Prints the token on the line
 # TOKEN=<token>, which the script reads and hands to the proxy as a secret.
 user = User.find_by_username('root')

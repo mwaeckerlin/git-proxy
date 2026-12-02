@@ -12,12 +12,17 @@
 # Usage: tests/config-contract.sh IMAGE
 
 set -uo pipefail
+# the labels of every container this contract starts: the run of the machine queue and the checkout
+OWNER="${E2E_OWNER:-$(printf '%s' "$(dirname "$(dirname "$(realpath "$0")")")" | sha256sum | cut -c1-8)}"
+LABELS=(--label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --label "git-proxy.e2e-owner=${OWNER}")
 cd "$(dirname "$0")/.."
 
 IMAGE="${1:?usage: tests/config-contract.sh IMAGE}"
 # project and image names of this checkout, so a run of another checkout is
-# never touched and the run removes what it built
-CHECKOUT="$(printf '%s' "${PWD}" | sha256sum | cut -c1-8)"
+# never touched and the run removes what it built; `base` of tests/config builds
+# the image under test again, under the tag E2E_IMAGE of the checkout
+CHECKOUT="${OWNER}"
+export E2E_IMAGE="${E2E_IMAGE:-${IMAGE}}"
 COMPOSE=(docker compose -p "git-proxy-config-${CHECKOUT}" -f tests/config/docker-compose.yml)
 TOKENS="git-proxy-config-tokens-${CHECKOUT}"
 export GIT_PROXY_CONFIG_TOKENS_IMAGE="${TOKENS}"
@@ -29,20 +34,50 @@ declare -a FAILED_NAMES
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
-# --rmi local leaves an image that carries a name of its own, so the image of the
-# token files is removed by name; mwaeckerlin/git-proxy stays for the other groups
+# this contract creates no stack, so it runs no `compose down`; it removes the
+# image of the token files it built itself, found by reference, and a removal
+# that fails fails the contract. The identity of the reference before the build
+# is registered before the build starts: a reference that was there and is
+# unchanged afterwards stays, and one the build produced goes, also when the
+# build was interrupted.
+TOKENS_PRIOR=""
+TOKENS_REGISTERED=0
 cleanup() {
-    "${COMPOSE[@]}" down > /dev/null 2>&1
-    docker image rm "${TOKENS}" > /dev/null 2>&1
+    local listing
+    [[ ${TOKENS_REGISTERED} -eq 1 ]] || return 0
+    if ! listing=$(docker image ls --quiet --filter "reference=${TOKENS}"); then
+        echo "the image ${TOKENS} could not be listed, so it stays" >&2
+        return 1
+    fi
+    [[ -z "${listing}" ]] && return 0
+    [[ -n "${TOKENS_PRIOR}" && "${listing}" == "${TOKENS_PRIOR}" ]] && return 0
+    if ! docker image rm "${TOKENS}" > /dev/null; then
+        echo "the image ${TOKENS} could not be removed" >&2
+        return 1
+    fi
 }
-trap cleanup EXIT
+# the status of the checks stays; a green run turns red when the cleanup fails
+finish() {
+    local status=$?
+    # the cleanup holds the lock: a second INT or TERM must not end it, so both are ignored until it is done
+    trap '' INT TERM
+    trap - EXIT
+    if ! cleanup; then
+        echo "the final cleanup failed" >&2
+        [[ ${status} -eq 0 ]] && status=1
+    fi
+    exit "${status}"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # run-git-proxy writes the configuration and runs `nginx -t`; $1 is the
 # image, the rest are `docker run` options
 _render() {
     local image="$1"
     shift
-    docker run --rm --pull=never "$@" "${image}" /usr/bin/run-git-proxy -t 2>&1
+    docker run --rm --pull=never "${LABELS[@]}" "$@" "${image}" /usr/bin/run-git-proxy -t 2>&1
 }
 
 # the start succeeds and nginx accepts the configuration
@@ -91,8 +126,10 @@ _never_shows() {
 echo "==> Config contract: settings checked before they reach the configuration"
 
 if ! docker image inspect "${IMAGE}" > /dev/null 2>&1; then
-    _fail "${IMAGE}_image_exists" "image not built, run 'npm run build' first"
-elif ! "${COMPOSE[@]}" build --quiet > /dev/null 2>&1; then
+    _fail "${IMAGE}_image_exists" "image not built, run it through tests/image-check.sh config"
+elif ! TOKENS_PRIOR=$(docker image ls --quiet --filter "reference=${TOKENS}"); then
+    _fail tokens_image_listed "the image ${TOKENS} could not be listed before the build"
+elif TOKENS_REGISTERED=1; ! "${COMPOSE[@]}" build --quiet > /dev/null 2>&1; then
     _fail tokens_image_built "docker compose build of tests/config failed"
 else
     _accepted no_hosts_accepted "${IMAGE}"

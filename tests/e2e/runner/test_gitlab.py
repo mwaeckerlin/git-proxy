@@ -2,7 +2,7 @@
 over http, with oauth2:<personal access token>, through the proxy."""
 from conftest import PROXY_GITLAB, commit, git, request, unique
 
-PROJECT = "http://gitlab/root/private.git"
+PROJECT = "http://gitlab:8181/root/private.git"
 
 
 def test_clone_private_project(workdir):
@@ -21,5 +21,5 @@ def test_push_and_fetch(workdir):
 
 
 def test_api_of_gitlab_is_not_reachable():
-    assert request(PROXY_GITLAB, "GET", "/gitlab/api/v4/user").status == 404
-    assert request(PROXY_GITLAB, "GET", "/gitlab/-/profile").status == 404
+    assert request(PROXY_GITLAB, "GET", "/gitlab:8181/api/v4/user").status == 404
+    assert request(PROXY_GITLAB, "GET", "/gitlab:8181/-/profile").status == 404

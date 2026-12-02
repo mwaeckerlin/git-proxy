@@ -9,14 +9,20 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-GROUPS_IN_ORDER=(docs compose audit image config e2e e2e:gitlab)
+GROUPS_IN_ORDER=(docs pipeline compose audit image config ownership unprivileged e2e e2e:gitlab)
 FROM="${GROUPS_IN_ORDER[0]}"
 TO="${GROUPS_IN_ORDER[-1]}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --list) printf '%s\n' "${GROUPS_IN_ORDER[@]}"; exit 0 ;;
-        --from) FROM="${2:-}"; shift 2 ;;
-        --to) TO="${2:-}"; shift 2 ;;
+        --from | --to)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "tests/run-all.sh: $1 needs a group" >&2
+                echo "usage: tests/run-all.sh [--list] [--from <group>] [--to <group>]" >&2
+                exit 2
+            fi
+            if [[ "$1" == --from ]]; then FROM="$2"; else TO="$2"; fi
+            shift 2 ;;
         *) echo "usage: tests/run-all.sh [--list] [--from <group>] [--to <group>]" >&2; exit 2 ;;
     esac
 done
