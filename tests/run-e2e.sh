@@ -163,10 +163,11 @@ if [[ "${PROFILE}" == gitlab ]]; then
     WEB=""
     for _ in $(seq 1 "${WEB_ATTEMPTS}"); do
         WEB=$(gitlab_web)
-        [[ "${WEB}" == "200" ]] && break
+        # Rails answers the sign-in page with 200, or with a redirect to a page of its own while its initial setup is open
+        [[ "${WEB}" == "200" || "${WEB}" == "302" ]] && break
         sleep "${POLL_PAUSE}"
     done
-    if [[ "${WEB}" != "200" ]]; then
+    if [[ "${WEB}" != "200" && "${WEB}" != "302" ]]; then
         echo "FAIL: GitLab answers http://gitlab:8181/users/sign_in with ${WEB} after $((WEB_ATTEMPTS * POLL_PAUSE))s"
         gitlab_state 80
         exit 1

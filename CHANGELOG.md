@@ -1,3 +1,6 @@
+- 2026-12-02 **1.0.6**
+    - The end-to-end GitLab sets a password nobody knows for root, which ends the initial setup of GitLab that redirected the sign-in page with 302, and its wait for the web server accepts that redirect as an answer of Rails
+
 - 2026-12-02 **1.0.5**
     - `npm test` no longer runs `npm run build` before its checks; the checks still build a private test image of their own
     - New test groups `pipeline` (no test script builds an image), `ownership` (a test stack is removed only when every container, volume and network of it carries the label of the checkout, and every run cleans up on every way out) and `unprivileged` (every helper image and container of the tests runs as an unprivileged user)

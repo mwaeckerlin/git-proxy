@@ -3,6 +3,15 @@
 # private project root/private with a README. Prints the token on the line
 # TOKEN=<token>, which the script reads and hands to the proxy as a secret.
 user = User.find_by_username('root')
+# GitLab sends every sign-in to its initial setup page while the password of root was made by the
+# migrations; a password nobody knows ends that, and the token below is the only access of the tests
+if user.respond_to?(:password_automatically_set) && user.password_automatically_set
+  password = SecureRandom.hex(24)
+  user.password = password
+  user.password_confirmation = password
+  user.password_automatically_set = false
+  user.save!
+end
 organization = defined?(Organizations::Organization) ? Organizations::Organization.first : nil
 attributes = { scopes: %w[read_repository write_repository], name: 'git-proxy', expires_at: 7.days.from_now }
 attributes[:organization] = organization if organization && PersonalAccessToken.column_names.include?('organization_id')

@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/git-proxy",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "scripts": {
     "build": "docker compose build",
     "build:doc": "plantuml -tsvg ARCHITECTURE.md",
